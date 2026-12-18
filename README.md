@@ -38,6 +38,7 @@ python3 build.py
 - Google Fonts loading for both UI and editor fonts
 - Formatting toolbar with shortcuts: `Alt+1/2/3` headings, `Alt+B` quote, `Alt+U/O` lists, `Alt+L` link, `Alt+E` block equation, `Shift+Alt+E` inline equation, `F1` bold, `F2` italic, `F3` inline code, `F4` underline (`++…++`), `F5` highlight (`==…==`), `F6` strike
 - Syntax highlighting via highlight.js
+- Monaco-style smooth caret animation in the editor; the current-line highlight still updates instantly
 - Sanitized preview via DOMPurify
 - Auto-save to `localStorage`
 - Export as Markdown, standalone HTML, PDF via print dialog, or **Download as PDF** through the LPrinter preview dialog

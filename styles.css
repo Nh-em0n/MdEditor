@@ -603,9 +603,59 @@ html[data-app-theme="sepia"] body {
   animation: none !important;
 }
 
+/* Monaco-like smooth caret: the native caret is hidden only when JS is active. */
+html.has-smooth-caret .editor-input {
+  caret-color: transparent;
+}
+
+.editor-smooth-caret {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--app-primary);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--app-primary) 45%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 2;
+  transform: translate3d(-9999px, 0, 0);
+  transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), opacity 90ms ease;
+  will-change: transform;
+}
+
+.editor-smooth-caret.is-visible {
+  opacity: 1;
+}
+
+.editor-smooth-caret.no-transition {
+  transition: none !important;
+}
+
+.editor-caret-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  height: auto;
+  min-height: 0;
+  box-sizing: border-box;
+  visibility: hidden;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: -1;
+}
+
+.caret-measure-marker {
+  display: inline-block;
+  width: 0;
+  height: 1em;
+}
+
 .editor-highlight,
 .editor-input,
-.editor-mirror {
+.editor-mirror,
+.editor-caret-measure {
   margin: 0;
   padding: 12px 18px;
   border: 0;

@@ -1085,6 +1085,16 @@ class MdEditorApp {
     this.editorHighlightCode = document.getElementById('editor-highlight-code');
     this.editorMirror = document.getElementById('editor-mirror');
     this.editorActiveLine = document.getElementById('editor-active-line');
+    this.smoothCaret = document.getElementById('editor-smooth-caret');
+    this.caretMeasure = document.getElementById('editor-caret-measure');
+    if (this.caretMeasure) {
+      this.caretBeforeNode = document.createTextNode('');
+      this.caretMarker = document.createElement('span');
+      this.caretMarker.className = 'caret-measure-marker';
+      this.caretMeasure.append(this.caretBeforeNode, this.caretMarker);
+    }
+    this.caretUpdateFrame = null;
+    this.caretSnapToken = 0;
     this.editorMetrics = null; // cached padding/line-height; no getComputedStyle per cursor move
     this.lineHeights = [];
     this.gutter = document.getElementById('editor-gutter');
@@ -1115,6 +1125,7 @@ class MdEditorApp {
     // Bindings
     this.handleEditorInput = this.handleEditorInput.bind(this);
     this.handleEditorScroll = this.handleEditorScroll.bind(this);
+    this.handleCursorMoved = this.handleCursorMoved.bind(this);
     this.handlePreviewScroll = this.handlePreviewScroll.bind(this);
     this.handleDividerMouseDown = this.handleDividerMouseDown.bind(this);
     this.handleDividerMouseMove = this.handleDividerMouseMove.bind(this);
@@ -1160,6 +1171,9 @@ class MdEditorApp {
     this.applyViewMode(this.settings.viewMode, { silent: true });
     this.applySplitLayout(this.settings.splitLayout || 'horizontal', { silent: true });
     this.bindEvents();
+    if (this.smoothCaret && this.caretMeasure) {
+      document.documentElement.classList.add('has-smooth-caret');
+    }
     this.renderPluginList();
     await this.rebuildRenderer();
     this.measureEditorMetrics();
@@ -1473,6 +1487,7 @@ class MdEditorApp {
     }
     this.updateGutter();
     this.updateCursorMeta();
+    this.updateSmoothCaret({ immediate: true });
     this.renderPreview();
     this.updateStats();
     this.syncEditorHighlight();
@@ -1485,6 +1500,7 @@ class MdEditorApp {
   handleEditorInput() {
     // Update the active line FIRST so it never waits for gutter/highlight work.
     this.updateCursorMeta();
+    this.updateSmoothCaret();
     this.updateStats();
     this.markUnsaved();
     this.persistDebounced();
@@ -1585,6 +1601,67 @@ class MdEditorApp {
     }
     this.editorActiveLine.style.height = `${height}px`;
     this.editorActiveLine.style.transform = `translateY(${top - this.editor.scrollTop}px)`;
+  }
+
+  handleCursorMoved() {
+    // Keep the current-line highlight instant; only the caret glides.
+    this.updateCursorMeta();
+    this.updateSmoothCaret();
+  }
+
+  scheduleCursorUpdate() {
+    if (this.caretUpdateFrame) return;
+    this.caretUpdateFrame = requestAnimationFrame(() => {
+      this.caretUpdateFrame = null;
+      this.handleCursorMoved();
+    });
+  }
+
+  updateSmoothCaret({ immediate = false } = {}) {
+    if (!this.smoothCaret || !this.caretMeasure || !this.caretBeforeNode || !this.caretMarker || !this.editor) return;
+
+    const collapsed = this.editor.selectionStart === this.editor.selectionEnd;
+    if (document.activeElement !== this.editor || !collapsed) {
+      this.smoothCaret.classList.remove('is-visible');
+      return;
+    }
+
+    if (!this.editorMetrics) this.measureEditorMetrics();
+    const { paddingTop, lineHeight } = this.editorMetrics;
+
+    // The hidden measurer uses the same font, padding and wrapping as the textarea.
+    const width = this.editor.clientWidth;
+    if (width > 0 && this.caretMeasure.style.width !== `${width}px`) {
+      this.caretMeasure.style.width = `${width}px`;
+    }
+    this.caretBeforeNode.nodeValue = this.editor.value.slice(0, this.editor.selectionStart);
+
+    const measureRect = this.caretMeasure.getBoundingClientRect();
+    const markerRect = this.caretMarker.getBoundingClientRect();
+    if (!measureRect.width || !markerRect.height) return;
+
+    // Snap the caret to the editor's line grid so font metrics never offset it.
+    const relativeTop = markerRect.top - measureRect.top - paddingTop;
+    const row = Math.max(0, Math.floor(relativeTop / lineHeight + 0.25));
+    const x = markerRect.left - measureRect.left - this.editor.scrollLeft;
+    const y = paddingTop + row * lineHeight - this.editor.scrollTop;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+
+    if (immediate) this.smoothCaret.classList.add('no-transition');
+    this.smoothCaret.style.height = `${lineHeight}px`;
+    this.smoothCaret.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    this.smoothCaret.classList.add('is-visible');
+    if (immediate) {
+      // Flush the snapped position before animations are enabled again.
+      void this.smoothCaret.offsetWidth;
+      const token = ++this.caretSnapToken;
+      const clearNoTransition = () => {
+        if (token === this.caretSnapToken) this.smoothCaret.classList.remove('no-transition');
+      };
+      requestAnimationFrame(clearNoTransition);
+      // Background tabs may throttle rAF; never leave the caret stuck in snap mode.
+      setTimeout(clearNoTransition, 32);
+    }
   }
 
   syncEditorHighlight() {
@@ -1759,7 +1836,7 @@ class MdEditorApp {
       e.preventDefault();
       textarea.focus();
       textarea.select();
-      this.updateCursorMeta();
+      this.handleCursorMoved();
       return;
     }
 
@@ -2011,7 +2088,7 @@ class MdEditorApp {
     if (start === a && end === b && b < t.value.length) b = this.getLineBounds(b + 1).end;
     if (start === a && end === b + 1 && b < t.value.length) b = this.getLineBounds(b + 1).end;
     t.setSelectionRange(a, Math.min(b + (b < t.value.length ? 1 : 0), t.value.length));
-    this.updateCursorMeta();
+    this.handleCursorMoved();
   }
 
   copyLine(direction) {
@@ -2056,6 +2133,7 @@ class MdEditorApp {
       this.persistDebounced();
     }
     this.updateGutter();
+    this.updateSmoothCaret({ immediate: true });
   }
 
   handleViewModeChange(e) {
@@ -2084,6 +2162,7 @@ class MdEditorApp {
       this.persistDebounced();
     }
     this.updateGutter();
+    this.updateSmoothCaret({ immediate: true });
   }
 
   updateDividerCursor() {
@@ -2113,6 +2192,7 @@ class MdEditorApp {
       this.editorHighlight.scrollLeft = this.editor.scrollLeft;
     }
     this.updateActiveLine();
+    this.updateSmoothCaret({ immediate: true });
     if (!this.scrollSyncEnabled || this.isSyncingScroll) return;
     const maxEditor = this.editor.scrollHeight - this.editor.clientHeight;
     if (maxEditor <= 0) return;
@@ -2169,6 +2249,8 @@ class MdEditorApp {
     window.removeEventListener('mousemove', this.handleDividerMouseMove);
     window.removeEventListener('mouseup', this.handleDividerMouseUp);
     this.updateGutter();
+    this.updateActiveLine();
+    this.updateSmoothCaret({ immediate: true });
   }
 
   /* ------------------------------------------
@@ -2280,6 +2362,15 @@ class MdEditorApp {
     document.documentElement.style.setProperty('--app-ui-font', `'${uiFont}', sans-serif`);
     document.documentElement.style.setProperty('--app-editor-font', `'${editorFont}', monospace`);
 
+    if (document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        this.measureEditorMetrics();
+        this.updateGutter();
+        this.updateActiveLine();
+        this.updateSmoothCaret({ immediate: true });
+      });
+    }
+
     if (!silent) {
       this.markUnsaved();
       this.persistDebounced();
@@ -2293,6 +2384,7 @@ class MdEditorApp {
     this.measureEditorMetrics();
     this.updateGutter();
     this.updateActiveLine();
+    this.updateSmoothCaret({ immediate: true });
   }
 
   applyPreviewWidth() {
@@ -2737,8 +2829,20 @@ class MdEditorApp {
     this.editor.addEventListener('input', this.handleEditorInput);
     this.editor.addEventListener('scroll', this.handleEditorScroll);
     this.editor.addEventListener('keydown', this.handleKeydown.bind(this));
-    this.editor.addEventListener('click', () => this.updateCursorMeta());
-    this.editor.addEventListener('keyup', () => this.updateCursorMeta());
+    this.editor.addEventListener('keydown', () => this.scheduleCursorUpdate());
+    this.editor.addEventListener('click', this.handleCursorMoved);
+    this.editor.addEventListener('mouseup', this.handleCursorMoved);
+    this.editor.addEventListener('keyup', this.handleCursorMoved);
+    this.editor.addEventListener('select', this.handleCursorMoved);
+    this.editor.addEventListener('focus', () => {
+      if (this.smoothCaret && this.caretMeasure) document.documentElement.classList.add('has-smooth-caret');
+      this.smoothCaret?.classList.remove('no-transition');
+      this.updateSmoothCaret({ immediate: true });
+    });
+    this.editor.addEventListener('blur', () => this.smoothCaret?.classList.remove('is-visible'));
+    document.addEventListener('selectionchange', () => {
+      if (document.activeElement === this.editor) this.scheduleCursorUpdate();
+    });
     this.previewWrap.addEventListener('scroll', this.handlePreviewScroll);
 
     document.querySelector('.editor-toolbar')?.addEventListener('click', this.handleToolbarClick.bind(this));
@@ -2792,11 +2896,15 @@ class MdEditorApp {
     document.getElementById('btn-clear-storage')?.addEventListener('click', () => this.clearAllData());
 
     // Keep wrapped gutter aligned on resize; active line stays instant.
-    window.addEventListener('resize', () => this.updateActiveLine());
+    window.addEventListener('resize', () => {
+      this.updateActiveLine();
+      this.updateSmoothCaret({ immediate: true });
+    });
     window.addEventListener('resize', debounce(() => {
       this.measureEditorMetrics();
       this.updateGutter();
       this.updateActiveLine();
+      this.updateSmoothCaret({ immediate: true });
     }, 80));
 
     // Save on page exit
