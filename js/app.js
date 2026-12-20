@@ -169,6 +169,7 @@ class MdEditorApp {
     this.activePlugins = [];
     this.renderTimer = null;
     this.statusMessageTimer = null;
+    this.copyFeedbackTimers = new WeakMap();
     this.saveTimer = null;
     this.isSyncingScroll = false;
     this.lastSavedSnapshot = '';
@@ -441,6 +442,24 @@ class MdEditorApp {
       el.className = 'status-message';
       this.statusMessageTimer = null;
     }, 2600);
+  }
+
+  showCopyFeedback(anchor, message, type = 'success') {
+    if (!anchor) return;
+    anchor.classList.add('copy-feedback-anchor');
+    anchor.dataset.copyFeedback = message;
+    anchor.classList.remove('copy-feedback-show', 'copy-feedback-error');
+    // Restart the pop-in animation for repeated copies.
+    void anchor.offsetWidth;
+    anchor.classList.add('copy-feedback-show');
+    if (type === 'error') anchor.classList.add('copy-feedback-error');
+
+    clearTimeout(this.copyFeedbackTimers.get(anchor));
+    const timer = setTimeout(() => {
+      anchor.classList.remove('copy-feedback-show', 'copy-feedback-error');
+      this.copyFeedbackTimers.delete(anchor);
+    }, 1800);
+    this.copyFeedbackTimers.set(anchor, timer);
   }
 
   bindPreviewInteractions() {
@@ -1200,9 +1219,11 @@ class MdEditorApp {
   }
 
   async copyMarkdown() {
+    const anchor = document.getElementById('btn-copy-md');
     const ok = await copyToClipboard(this.editor.value);
-    if (ok) this.showStatusMessage('Markdown copied');
-    else this.showStatusMessage('Could not copy markdown', 'error');
+    const message = ok ? '✓ Markdown copied' : '✕ Copy failed';
+    this.showStatusMessage(ok ? 'Markdown copied' : 'Could not copy markdown', ok ? 'success' : 'error');
+    this.showCopyFeedback(anchor, message, ok ? 'success' : 'error');
   }
 
   /* ------------------------------------------
@@ -2078,7 +2099,7 @@ class MdEditorApp {
     showToast('Print dialog opened — choose "Save as PDF".', 'info', 'Export');
   }
 
-  async copyText(text, label) {
+  async copyText(text, label, anchor = null) {
     try {
       if (navigator.clipboard && window.isSecureContext) {
         await navigator.clipboard.writeText(text);
@@ -2093,9 +2114,11 @@ class MdEditorApp {
         document.body.removeChild(ta);
       }
       this.showStatusMessage(`${label} copied`);
+      this.showCopyFeedback(anchor, `✓ ${label} copied`);
     } catch (err) {
       console.error('Copy failed:', err);
       this.showStatusMessage('Could not copy to clipboard', 'error');
+      this.showCopyFeedback(anchor, '✕ Copy failed', 'error');
     }
   }
 
@@ -2108,8 +2131,8 @@ class MdEditorApp {
       case 'html': this.exportHtml(); break;
       case 'pdf': this.exportPdf(); break;
       case 'pdf-print': this.exportPdfPrint(); break;
-      case 'copy-html': this.copyText(renderMarkdown(this.md, this.editor.value), 'Rendered HTML'); break;
-      case 'copy-md': this.copyText(this.editor.value, 'Markdown'); break;
+      case 'copy-html': this.copyText(renderMarkdown(this.md, this.editor.value), 'Rendered HTML', btn); break;
+      case 'copy-md': this.copyText(this.editor.value, 'Markdown', btn); break;
       default: break;
     }
   }

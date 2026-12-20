@@ -46,7 +46,7 @@ python3 build.py
 - Auto-save to `localStorage`
 - Export as Markdown, standalone HTML, PDF via print dialog, or **Download as PDF** through the LPrinter preview dialog
 - Auto render toggle (`Alt+R`): when off, press `Alt+Enter` to render the preview manually; `Ctrl/Cmd+Enter` inserts a line below
-- Copy feedback appears in the status bar for explicit copy actions only; selecting text (`Ctrl/Cmd+A`, `Ctrl/Cmd+L`) never changes the clipboard, so paste/cut keep working normally
+- Copy feedback appears in the status bar and as a small popover on the copy button/menu item for explicit copy actions only; selecting text (`Ctrl/Cmd+A`, `Ctrl/Cmd+L`) never changes the clipboard, so paste/cut keep working normally
 - Copy rendered HTML or raw Markdown
 - Responsive layout for smaller screens
 
