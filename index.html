@@ -54,13 +54,13 @@
   </script>
 
   <!-- Bootstrap 5.3 -->
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="./vendor/bootstrap/css/bootstrap.min.css" rel="stylesheet">
   <!-- Bootstrap Icons -->
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+  <link href="./vendor/bootstrap-icons/bootstrap-icons.min.css" rel="stylesheet">
   <!-- KaTeX styles for math plugin -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css">
   <!-- Highlight.js theme (default, swapped by JS) -->
-  <link id="hljs-theme" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/styles/github.min.css">
+  <link id="hljs-theme" rel="stylesheet" href="./vendor/highlightjs/styles/github.min.css">
   <!-- App styles -->
   <link rel="stylesheet" href="./styles.css">
 
@@ -148,6 +148,42 @@
           <div id="editor-caret-measure" class="editor-caret-measure" aria-hidden="true"></div>
           <div id="editor-smooth-caret" class="editor-smooth-caret" aria-hidden="true"></div>
           <div id="editor-mirror" class="editor-mirror" aria-hidden="true"></div>
+        </div>
+
+        <!-- Find & replace (Ctrl+F / Ctrl+H) -->
+        <div class="editor-find-bar" id="find-replace-bar" role="dialog" aria-label="Find and replace" hidden>
+          <div class="find-bar-row">
+            <button type="button" class="find-icon-btn" id="btn-find-close" title="Close (Esc)" aria-label="Close find bar"><i class="bi bi-x-lg"></i></button>
+            <div class="find-field">
+              <i class="bi bi-search find-field-icon"></i>
+              <input type="text" id="find-input" class="find-input" placeholder="Find" aria-label="Find" spellcheck="false" autocomplete="off">
+              <span class="find-count" id="find-count" aria-live="polite"></span>
+            </div>
+            <button type="button" class="find-icon-btn" id="btn-find-prev" title="Previous match (Shift+Enter)" aria-label="Previous match"><i class="bi bi-arrow-up"></i></button>
+            <button type="button" class="find-icon-btn" id="btn-find-next" title="Next match (Enter)" aria-label="Next match"><i class="bi bi-arrow-down"></i></button>
+            <button type="button" class="find-icon-btn" id="btn-toggle-replace" title="Toggle replace row" aria-label="Toggle replace row"><i class="bi bi-chevron-right"></i></button>
+          </div>
+          <div class="find-bar-row replace-row" id="replace-row" hidden>
+            <div class="find-field">
+              <i class="bi bi-arrow-repeat find-field-icon"></i>
+              <input type="text" id="replace-input" class="find-input" placeholder="Replace with" aria-label="Replace with" spellcheck="false" autocomplete="off">
+            </div>
+            <button type="button" class="find-text-btn" id="btn-replace" title="Replace (Ctrl+Enter)">Replace</button>
+            <button type="button" class="find-text-btn" id="btn-replace-all" title="Replace all (Ctrl+Enter in the Replace field)">All</button>
+          </div>
+          <div class="find-bar-footer">
+            <label class="find-case"><input type="checkbox" id="find-case-sensitive"> Match case</label>
+            <button type="button" class="find-link-btn" id="btn-find-goto" title="Go to line (Ctrl+G)"><i class="bi bi-hash me-1"></i>Go to line</button>
+          </div>
+        </div>
+
+        <!-- Go to line (Ctrl+G) -->
+        <div class="editor-find-bar editor-goto-bar" id="goto-line-bar" role="dialog" aria-label="Go to line" hidden>
+          <i class="bi bi-hash find-field-icon"></i>
+          <input type="text" id="goto-input" class="find-input" placeholder="Line number" aria-label="Line number" inputmode="numeric" autocomplete="off">
+          <span class="goto-hint">of <span id="goto-total">1</span></span>
+          <button type="button" class="find-text-btn" id="btn-goto">Go</button>
+          <button type="button" class="find-icon-btn" id="btn-goto-close" title="Close (Esc)" aria-label="Close go to line"><i class="bi bi-x-lg"></i></button>
         </div>
       </div>
     </div>
@@ -278,6 +314,18 @@
             <label class="form-check-label" for="setting-auto-render">Auto render preview while typing</label>
             <div class="form-text">When disabled, press <kbd>Alt+Enter</kbd> to render manually. <kbd>Alt+R</kbd> toggles this option.</div>
           </div>
+
+          <div class="form-check form-switch mt-2">
+            <input class="form-check-input" type="checkbox" role="switch" id="setting-html" checked>
+            <label class="form-check-label" for="setting-html">Enable raw HTML</label>
+            <div class="form-text">Allow HTML in Markdown. Output is still sanitized with DOMPurify.</div>
+          </div>
+
+          <div class="form-check form-switch mt-2">
+            <input class="form-check-input" type="checkbox" role="switch" id="setting-breaks" checked>
+            <label class="form-check-label" for="setting-breaks">Enable line breaks</label>
+            <div class="form-text">Turn single newlines into <code>&lt;br&gt;</code> tags (markdown-it <code>breaks</code>).</div>
+          </div>
         </div>
       </div>
 
@@ -400,21 +448,22 @@
   <!-- Toast container -->
   <div class="toast-container position-fixed bottom-0 end-0 p-3" id="toast-container"></div>
 
-  <!-- Libraries (UMD). ESM-only plugins are loaded by js/esm-plugins.js. -->
-  <script src="https://cdn.jsdelivr.net/npm/markdown-it@14.1.0/dist/markdown-it.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/markdown-it-emoji@2.0.0/dist/markdown-it-emoji.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/markdown-it-sub@2.0.0/dist/markdown-it-sub.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/markdown-it-sup@2.0.0/dist/markdown-it-sup.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/markdown-it-deflist@3.0.0/dist/markdown-it-deflist.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/markdown-it-task-lists@2.1.1/dist/markdown-it-task-lists.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/markdown-it-container@4.0.0/dist/markdown-it-container.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/markdown-it-anchor@9.2.0/dist/markdownItAnchor.umd.js"></script>
+  <!-- Libraries (UMD, vendored locally so the page works offline and under strict CSP).
+       ESM-only plugins are loaded by js/esm-plugins.js. -->
+  <script src="./vendor/markdown-it/markdown-it.min.js"></script>
+  <script src="./vendor/markdown-it/markdown-it-emoji.min.js"></script>
+  <script src="./vendor/markdown-it/markdown-it-sub.min.js"></script>
+  <script src="./vendor/markdown-it/markdown-it-sup.min.js"></script>
+  <script src="./vendor/markdown-it/markdown-it-deflist.min.js"></script>
+  <script src="./vendor/markdown-it/markdown-it-task-lists.min.js"></script>
+  <script src="./vendor/markdown-it/markdown-it-container.min.js"></script>
+  <script src="./vendor/markdown-it/markdownItAnchor.umd.js"></script>
   <!-- highlight.js -->
-  <script src="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.9.0/build/highlight.min.js"></script>
+  <script src="./vendor/highlightjs/highlight.min.js"></script>
   <!-- DOMPurify for safe rendering -->
-  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+  <script src="./vendor/dompurify/purify.min.js"></script>
   <!-- Bootstrap JS bundle -->
-  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="./vendor/bootstrap/js/bootstrap.bundle.min.js"></script>
 
   <!-- App: generated bundle from the ES module sources in js/ -->
   <script src="./js/app.bundle.js"></script>

@@ -5,7 +5,8 @@ A beautiful, dependency-free (vanilla JS + ES modules) Markdown editor with live
 ## Run it
 
 You can open `index.html` directly in your browser — it loads the generated
-`js/app.bundle.js`, so buttons work even from `file://`.
+`js/app.bundle.js` and the vendored libraries in `vendor/`, so the layout,
+editor, and preview work even from `file://` or strict-CSP environments.
 
 You can also serve it over HTTP:
 
@@ -14,7 +15,7 @@ cd "MdEditor"
 python3 -m http.server 8000
 ```
 
-Open `http://localhost:8000` in your browser. Internet access is required for CDN libraries, Google Fonts, and Bootstrap Icons.
+Open `http://localhost:8000` in your browser. Core libraries (Bootstrap, Bootstrap Icons, markdown-it, highlight.js, DOMPurify) are vendored locally. Internet is only needed for the ESM-only markdown-it plugins, Google Fonts, and remote images in the sample document.
 
 ## Editing the source
 
@@ -29,6 +30,7 @@ python3 build.py
 - Flat, edge-to-edge Sublime-style two-pane layout — no outer margins, rounded pane cards, or top navbar
 - Split / editor-only / preview-only views with a one-pixel draggable divider
 - Compact status bar with document title, cursor position, stats, and icon controls for new/open/export/theme/sync/settings
+- markdown-it `html` and `breaks` options are configurable in Settings (both enabled by default; rendered HTML is still sanitized with DOMPurify)
 - Live rendering powered by markdown-it with 22 built-in plugins:
   - UMD plugins: Emoji, Task Lists, Subscript, Superscript, Definition Lists, Heading Anchors, Table of Contents, Containers/Admonitions
   - ESM plugins: Footnotes, Mark, Insert, Abbreviations, Attributes, Bracketed Spans, Embed, Collapsible Sections, Block Divs, Image Size, KaTeX Math, PlantUML, Mermaid Diagrams, Align
@@ -37,6 +39,7 @@ python3 build.py
 - Bootstrap 5.3 UI with Light, Dark, Sepia, Nord, Paper (lined notepad), Dotted grid, Newspaper, Blog, Article, and Scientific themes. The writing-style themes apply their own font family, font size, line spacing and styling to both the live preview and exported documents.
 - Google Fonts loading for both UI and editor fonts
 - Formatting toolbar with shortcuts: `Alt+1/2/3` headings, `Alt+B` quote, `Alt+U/O` lists, `Alt+L` link, `Alt+E` block equation, `Shift+Alt+E` inline equation, `F1` bold, `F2` italic, `F3` inline code, `F4` underline (`++…++`), `F5` highlight (`==…==`), `F6` strike
+- Editor navigation: `Ctrl/Cmd+G` go to line, `Ctrl/Cmd+F` find, `Ctrl/Cmd+H` find & replace (match case, replace, replace all), `Ctrl/Cmd+Z` undo, `Ctrl/Cmd+Y` / `Ctrl/Cmd+Shift+Z` redo, `Ctrl/Cmd+U` soft-undo selections/caret positions one step at a time (Sublime-style). The undo history resets when a document is loaded, created, or opened. `Ctrl/Cmd+L` selects the current line and scrolls the editor to keep extended selections visible.
 - Syntax highlighting via highlight.js
 - Monaco-style smooth caret animation in the editor; the current-line highlight still updates instantly
 - Sanitized preview via DOMPurify
@@ -50,7 +53,8 @@ python3 build.py
 ## Files
 
 ```text
-index.html        App markup and CDN dependencies
+index.html        App markup and library references
+vendor/           Vendored Bootstrap, icons, markdown-it, highlight.js and DOMPurify
 styles.css        All custom styles and themes
 js/app.js         Main application logic (ES module class)
 js/esm-plugins.js Runtime loader for ESM-only CDN plugins (incl. Mermaid)

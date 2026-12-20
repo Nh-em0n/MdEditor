@@ -11,7 +11,7 @@ export function createMarkdownRenderer(pluginStates, options = {}) {
   const active = [];
 
   const md = window.markdownit({
-    html: false,        // keep safe by default
+    html: options.html ?? true,
     xhtmlOut: false,
     breaks: options.breaks ?? true,
     linkify: options.linkify ?? true,

@@ -144,8 +144,25 @@ class MdEditorApp {
     this.saveIndicator = document.getElementById('save-indicator');
     this.docTitleInput = document.getElementById('doc-title');
     this.fileInput = document.getElementById('file-input');
+    this.findBar = document.getElementById('find-replace-bar');
+    this.findInput = document.getElementById('find-input');
+    this.replaceInput = document.getElementById('replace-input');
+    this.findCount = document.getElementById('find-count');
+    this.findCase = document.getElementById('find-case-sensitive');
+    this.replaceRow = document.getElementById('replace-row');
+    this.gotoBar = document.getElementById('goto-line-bar');
+    this.gotoInput = document.getElementById('goto-input');
+    this.gotoTotal = document.getElementById('goto-total');
 
     // State
+    this.history = { stack: [], index: -1, limit: 200 };
+    this.isApplyingHistory = false;
+    this.selectionHistory = { stack: [], index: -1, limit: 100 };
+    this.isApplyingSelectionHistory = false;
+    this.suppressSelectionRecord = false;
+    this.findVisible = false;
+    this.replaceVisible = false;
+    this.gotoVisible = false;
     this.settings = getDefaultSettings();
     this.pluginStates = clonePlugins(BUILTIN_PLUGINS);
     this.md = null;
@@ -345,7 +362,8 @@ class MdEditorApp {
     }
 
     const result = createMarkdownRenderer(this.pluginStates, {
-      breaks: true,
+      html: this.settings.html !== false,
+      breaks: this.settings.breaks !== false,
       linkify: true,
       typographer: true,
     });
@@ -516,7 +534,7 @@ class MdEditorApp {
   /* ------------------------------------------
    * Editor
    * ------------------------------------------ */
-  setEditorValue(value, { silent = false } = {}) {
+  setEditorValue(value, { silent = false, resetHistory = false } = {}) {
     const cursor = Math.min(this.editor.selectionStart || 0, value.length);
     this.editor.value = value;
     if (!silent) {
@@ -529,6 +547,13 @@ class MdEditorApp {
     this.renderPreview();
     this.updateStats();
     this.syncEditorHighlight();
+    if (silent || resetHistory) {
+      this.resetHistory();
+      this.resetSelectionHistory();
+    } else {
+      this.recordHistory();
+      this.recordSelectionHistory();
+    }
     if (!silent) {
       this.markUnsaved();
       this.persistDebounced();
@@ -536,6 +561,8 @@ class MdEditorApp {
   }
 
   handleEditorInput() {
+    this.recordHistory();
+    if (!this.isApplyingHistory) this.recordSelectionHistory();
     // Update the active line FIRST so it never waits for gutter/highlight work.
     this.updateCursorMeta();
     this.updateSmoothCaret();
@@ -642,6 +669,7 @@ class MdEditorApp {
   }
 
   handleCursorMoved() {
+    this.recordSelectionHistory();
     // Keep the current-line highlight instant; only the caret glides.
     this.updateCursorMeta();
     this.updateSmoothCaret();
@@ -875,6 +903,25 @@ class MdEditorApp {
       textarea.focus();
       textarea.select();
       this.handleCursorMoved();
+      return;
+    }
+
+    // Undo / redo use our own history so toolbar and programmatic edits are covered.
+    if (mod && !e.altKey && key === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) this.redo(); else this.undo();
+      return;
+    }
+    if (mod && !e.altKey && !e.shiftKey && key === 'y') {
+      e.preventDefault();
+      this.redo();
+      return;
+    }
+
+    // Ctrl/Cmd+U: Sublime-style soft undo for selections/caret positions.
+    if (mod && !e.altKey && !e.shiftKey && key === 'u') {
+      e.preventDefault();
+      this.softUndoSelection();
       return;
     }
 
@@ -1127,6 +1174,7 @@ class MdEditorApp {
     if (start === a && end === b + 1 && b < t.value.length) b = this.getLineBounds(b + 1).end;
     t.setSelectionRange(a, Math.min(b + (b < t.value.length ? 1 : 0), t.value.length));
     this.handleCursorMoved();
+    this.revealSelection();
   }
 
   copyLine(direction) {
@@ -1150,6 +1198,308 @@ class MdEditorApp {
     const ok = await copyToClipboard(this.editor.value);
     if (ok) this.showStatusMessage('Markdown copied');
     else this.showStatusMessage('Could not copy markdown', 'error');
+  }
+
+  /* ------------------------------------------
+   * Undo / redo history
+   * ------------------------------------------ */
+  resetHistory() {
+    this.history.stack = [{
+      value: this.editor.value,
+      selStart: this.editor.selectionStart,
+      selEnd: this.editor.selectionEnd,
+    }];
+    this.history.index = 0;
+  }
+
+  recordHistory() {
+    if (this.isApplyingHistory) return;
+    const { value, selectionStart, selectionEnd } = this.editor;
+    const last = this.history.stack[this.history.index];
+    if (last && last.value === value) {
+      // Cursor-only movement updates the current snapshot instead of adding a step.
+      last.selStart = selectionStart;
+      last.selEnd = selectionEnd;
+      return;
+    }
+    this.history.stack = this.history.stack.slice(0, this.history.index + 1);
+    this.history.stack.push({ value, selStart: selectionStart, selEnd: selectionEnd });
+    if (this.history.stack.length > this.history.limit) this.history.stack.shift();
+    this.history.index = this.history.stack.length - 1;
+  }
+
+  undo() {
+    if (this.history.index <= 0) {
+      this.showStatusMessage('Nothing to undo', 'info');
+      return;
+    }
+    this.history.index -= 1;
+    this.applyHistorySnapshot(this.history.stack[this.history.index]);
+  }
+
+  redo() {
+    if (this.history.index >= this.history.stack.length - 1) {
+      this.showStatusMessage('Nothing to redo', 'info');
+      return;
+    }
+    this.history.index += 1;
+    this.applyHistorySnapshot(this.history.stack[this.history.index]);
+  }
+
+  applyHistorySnapshot(snapshot) {
+    if (!snapshot) return;
+    this.isApplyingHistory = true;
+    try {
+      this.editor.value = snapshot.value;
+      this.editor.focus();
+      this.editor.setSelectionRange(snapshot.selStart, snapshot.selEnd);
+      this.handleEditorInput();
+    } finally {
+      this.isApplyingHistory = false;
+    }
+  }
+
+  /* ------------------------------------------
+   * Selection history (soft undo)
+   * ------------------------------------------ */
+  resetSelectionHistory() {
+    this.selectionHistory.stack = [{
+      start: this.editor.selectionStart,
+      end: this.editor.selectionEnd,
+    }];
+    this.selectionHistory.index = 0;
+    this.suppressSelectionRecord = false;
+  }
+
+  recordSelectionHistory() {
+    if (this.isApplyingSelectionHistory) return;
+    if (this.suppressSelectionRecord) {
+      this.suppressSelectionRecord = false;
+      return;
+    }
+    const start = this.editor.selectionStart;
+    const end = this.editor.selectionEnd;
+    const last = this.selectionHistory.stack[this.selectionHistory.index];
+    if (last && last.start === start && last.end === end) return;
+
+    this.selectionHistory.stack = this.selectionHistory.stack.slice(0, this.selectionHistory.index + 1);
+    this.selectionHistory.stack.push({ start, end });
+    if (this.selectionHistory.stack.length > this.selectionHistory.limit) {
+      this.selectionHistory.stack.shift();
+    }
+    this.selectionHistory.index = this.selectionHistory.stack.length - 1;
+  }
+
+  softUndoSelection() {
+    if (this.selectionHistory.index <= 0) {
+      this.showStatusMessage('No earlier selection', 'info');
+      return;
+    }
+    this.selectionHistory.index -= 1;
+    this.applySelectionSnapshot(this.selectionHistory.stack[this.selectionHistory.index]);
+  }
+
+  applySelectionSnapshot(snapshot) {
+    if (!snapshot) return;
+    this.isApplyingSelectionHistory = true;
+    this.suppressSelectionRecord = true;
+    try {
+      const max = this.editor.value.length;
+      const start = Math.min(snapshot.start, max);
+      const end = Math.min(snapshot.end, max);
+      this.editor.focus();
+      this.editor.setSelectionRange(start, end);
+      this.handleCursorMoved();
+      this.revealSelection();
+    } finally {
+      this.isApplyingSelectionHistory = false;
+    }
+  }
+
+  /* ------------------------------------------
+   * Find & replace / Go to line
+   * ------------------------------------------ */
+  openFindReplace({ replace = false } = {}) {
+    if (!this.findBar) return;
+    if (this.gotoVisible) this.closeGotoLine({ focusEditor: false });
+    const selected = this.editor.value.slice(this.editor.selectionStart, this.editor.selectionEnd);
+    if (selected && !selected.includes('\n') && this.findInput && !this.findInput.value) {
+      this.findInput.value = selected;
+    }
+    this.findBar.hidden = false;
+    this.findVisible = true;
+    this.showReplaceRow(replace);
+    this.updateFindCount();
+    this.findInput?.focus();
+    this.findInput?.select();
+  }
+
+  showReplaceRow(visible) {
+    this.replaceVisible = !!visible;
+    if (this.replaceRow) this.replaceRow.hidden = !visible;
+    const btn = document.getElementById('btn-toggle-replace');
+    if (btn) {
+      btn.classList.toggle('active', visible);
+      btn.innerHTML = `<i class="bi bi-chevron-${visible ? 'down' : 'right'}"></i>`;
+      btn.title = visible ? 'Hide replace' : 'Show replace';
+    }
+  }
+
+  closeFindReplace({ focusEditor = true } = {}) {
+    if (this.findBar) this.findBar.hidden = true;
+    this.findVisible = false;
+    if (focusEditor) this.editor.focus();
+  }
+
+  getFindQuery() {
+    return {
+      needle: this.findInput?.value || '',
+      haystack: this.editor.value,
+      caseSensitive: !!this.findCase?.checked,
+    };
+  }
+
+  findOccurrences(needle, caseSensitive) {
+    const text = caseSensitive ? this.editor.value : this.editor.value.toLowerCase();
+    const query = caseSensitive ? needle : needle.toLowerCase();
+    const positions = [];
+    let from = 0;
+    while (query && from <= text.length) {
+      const idx = text.indexOf(query, from);
+      if (idx === -1) break;
+      positions.push(idx);
+      from = idx + query.length;
+    }
+    return positions;
+  }
+
+  updateFindCount() {
+    if (!this.findCount) return;
+    const { needle, caseSensitive } = this.getFindQuery();
+    if (!needle) { this.findCount.textContent = ''; return; }
+    const positions = this.findOccurrences(needle, caseSensitive);
+    if (!positions.length) { this.findCount.textContent = '0/0'; return; }
+    let current = positions.filter((p) => p <= this.editor.selectionStart).length;
+    if (current < 1) current = 1;
+    this.findCount.textContent = `${current}/${positions.length}`;
+  }
+
+  findNext(direction = 1) {
+    const { needle, haystack, caseSensitive } = this.getFindQuery();
+    if (!needle) { this.updateFindCount(); return; }
+    const text = caseSensitive ? haystack : haystack.toLowerCase();
+    const query = caseSensitive ? needle : needle.toLowerCase();
+    const textarea = this.editor;
+    let idx;
+    if (direction > 0) {
+      idx = text.indexOf(query, textarea.selectionEnd);
+      if (idx === -1) idx = text.indexOf(query, 0);
+    } else {
+      idx = text.lastIndexOf(query, textarea.selectionStart - query.length);
+      if (idx === -1) idx = text.lastIndexOf(query, text.length - 1);
+    }
+    if (idx === -1) { this.updateFindCount(); return; }
+    textarea.focus();
+    textarea.setSelectionRange(idx, idx + query.length);
+    this.handleCursorMoved();
+    this.revealSelection();
+    this.updateFindCount();
+  }
+
+  replaceCurrent() {
+    const { needle, caseSensitive } = this.getFindQuery();
+    const replacement = this.replaceInput?.value || '';
+    const textarea = this.editor;
+    const selected = textarea.value.slice(textarea.selectionStart, textarea.selectionEnd);
+    const matches = needle && (caseSensitive
+      ? selected === needle
+      : selected.toLowerCase() === needle.toLowerCase());
+    if (!matches) { this.findNext(1); return; }
+    const start = textarea.selectionStart;
+    textarea.setRangeText(replacement, start, textarea.selectionEnd, 'end');
+    textarea.setSelectionRange(start + replacement.length, start + replacement.length);
+    this.handleEditorInput();
+    this.findNext(1);
+  }
+
+  replaceAll() {
+    const { needle, caseSensitive } = this.getFindQuery();
+    if (!needle) return;
+    const replacement = this.replaceInput?.value || '';
+    const positions = this.findOccurrences(needle, caseSensitive);
+    if (!positions.length) { this.showStatusMessage('No matches to replace', 'info'); return; }
+    const text = this.editor.value;
+    let result = '';
+    let last = 0;
+    positions.forEach((pos) => {
+      result += text.slice(last, pos) + replacement;
+      last = pos + needle.length;
+    });
+    result += text.slice(last);
+    this.setEditorValue(result);
+    this.updateFindCount();
+    this.showStatusMessage(`Replaced ${pluralize(positions.length, 'occurrence')}`);
+  }
+
+  openGotoLine() {
+    if (!this.gotoBar) return;
+    if (this.findVisible) this.closeFindReplace({ focusEditor: false });
+    const total = this.editor.value.split('\n').length;
+    if (this.gotoTotal) this.gotoTotal.textContent = String(total);
+    if (this.gotoInput) this.gotoInput.value = String(this.getCursorPosition().line);
+    this.gotoBar.hidden = false;
+    this.gotoVisible = true;
+    this.gotoInput?.focus();
+    this.gotoInput?.select();
+  }
+
+  closeGotoLine({ focusEditor = true } = {}) {
+    if (this.gotoBar) this.gotoBar.hidden = true;
+    this.gotoVisible = false;
+    if (focusEditor) this.editor.focus();
+  }
+
+  gotoLine() {
+    const parsed = parseInt((this.gotoInput?.value || '').trim(), 10);
+    const lines = this.editor.value.split('\n');
+    const target = Math.min(Math.max(Number.isFinite(parsed) ? parsed : 1, 1), lines.length);
+    let offset = 0;
+    for (let i = 0; i < target - 1; i += 1) offset += lines[i].length + 1;
+    this.closeGotoLine();
+    this.editor.setSelectionRange(offset, offset);
+    this.handleCursorMoved();
+    this.revealSelection();
+    this.showStatusMessage(`Jumped to line ${target}`);
+  }
+
+  // Keep the end of the selection (e.g. after Ctrl+L extends it downward) in view.
+  revealSelection() {
+    const textarea = this.editor;
+    if (!textarea) return;
+    const lineIdx = Math.max(0, textarea.value.slice(0, textarea.selectionEnd).split('\n').length - 1);
+    if (!this.editorMetrics) this.measureEditorMetrics();
+    const { paddingTop, lineHeight } = this.editorMetrics;
+    let top = paddingTop;
+    let height = lineHeight;
+    if (this.lineHeights.length) {
+      for (let i = 0; i < lineIdx && i < this.lineHeights.length; i += 1) top += this.lineHeights[i];
+      height = this.lineHeights[lineIdx] || lineHeight;
+    } else {
+      top += lineIdx * lineHeight;
+    }
+    const viewTop = textarea.scrollTop;
+    const viewBottom = viewTop + textarea.clientHeight;
+    let nextTop = viewTop;
+    if (top + height > viewBottom - 8) nextTop = top + height - textarea.clientHeight + 12;
+    else if (top < viewTop + 8) nextTop = Math.max(0, top - 12);
+    textarea.scrollTop = Math.max(0, nextTop);
+    if (this.gutter) this.gutter.scrollTop = textarea.scrollTop;
+    if (this.editorHighlight) {
+      this.editorHighlight.scrollTop = textarea.scrollTop;
+      this.editorHighlight.scrollLeft = textarea.scrollLeft;
+    }
+    this.updateActiveLine();
+    this.updateSmoothCaret({ immediate: true });
   }
 
   /* ------------------------------------------
@@ -1344,6 +1694,12 @@ class MdEditorApp {
       btnAutoRender.setAttribute('aria-pressed', String(enabled));
       btnAutoRender.title = enabled ? 'Auto render: on (Alt+R to toggle)' : 'Auto render: off (Alt+Enter to render)';
     }
+
+    const html = document.getElementById('setting-html');
+    if (html) html.checked = this.settings.html !== false;
+
+    const breaks = document.getElementById('setting-breaks');
+    if (breaks) breaks.checked = this.settings.breaks !== false;
   }
 
   applyTheme(themeName, { silent = false } = {}) {
@@ -1362,7 +1718,7 @@ class MdEditorApp {
     const hljsTheme = document.getElementById('hljs-theme');
     if (hljsTheme) {
       const themeFile = isDark ? (theme === 'dark' ? 'github-dark' : 'atom-one-dark') : 'github';
-      hljsTheme.href = `https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/styles/${themeFile}.min.css`;
+      hljsTheme.href = `./vendor/highlightjs/styles/${themeFile}.min.css`;
     }
 
     const themeIcon = document.getElementById('theme-icon');
@@ -1762,7 +2118,7 @@ class MdEditorApp {
     }
     this.docTitleInput.value = 'Untitled document';
     this.settings.docTitle = 'Untitled document';
-    this.setEditorValue('# Untitled document\n\nStart writing here...\n');
+    this.setEditorValue('# Untitled document\n\nStart writing here...\n', { resetHistory: true });
     this.persistState();
     showToast('New document created.', 'success', 'New document');
   }
@@ -1773,7 +2129,7 @@ class MdEditorApp {
       const text = await readFileAsText(file);
       this.settings.docTitle = file.name.replace(/\.(md|markdown|txt)$/i, '') || 'Imported document';
       this.docTitleInput.value = this.settings.docTitle;
-      this.setEditorValue(text);
+      this.setEditorValue(text, { resetHistory: true });
       this.persistState();
       showToast(`Opened "${file.name}".`, 'success', 'File opened');
     } catch (err) {
@@ -1784,7 +2140,7 @@ class MdEditorApp {
 
   loadSample() {
     if (this.editor.value.trim() && !confirm('Replace the current document with the sample?')) return;
-    this.setEditorValue(SAMPLE_MARKDOWN);
+    this.setEditorValue(SAMPLE_MARKDOWN, { resetHistory: true });
     this.persistState();
     showToast('Sample document loaded.', 'success', 'Sample');
   }
@@ -1828,6 +2184,15 @@ class MdEditorApp {
 
   handleAutoRenderChange(e) {
     this.setAutoRender(e.target.checked);
+  }
+
+  async handleRenderingChange(e) {
+    const key = e.target.id === 'setting-html' ? 'html' : 'breaks';
+    this.settings[key] = e.target.checked;
+    await this.rebuildRenderer();
+    this.refreshPreview();
+    this.markUnsaved();
+    this.persistDebounced();
   }
 
   handleFontSizeChange(e) {
@@ -1916,6 +2281,8 @@ class MdEditorApp {
     document.getElementById('setting-sync-scroll')?.addEventListener('change', (e) => this.toggleScrollSync(e.target.checked));
     document.getElementById('setting-font-size')?.addEventListener('input', this.handleFontSizeChange.bind(this));
     document.getElementById('setting-line-height')?.addEventListener('input', this.handleLineHeightChange.bind(this));
+    document.getElementById('setting-html')?.addEventListener('change', this.handleRenderingChange.bind(this));
+    document.getElementById('setting-breaks')?.addEventListener('change', this.handleRenderingChange.bind(this));
     document.getElementById('btn-apply-ui-font')?.addEventListener('click', () => {
       this.settings.uiFont = document.getElementById('setting-ui-font').value.trim() || 'Inter';
       document.getElementById('setting-ui-font').value = this.settings.uiFont;
@@ -1932,6 +2299,53 @@ class MdEditorApp {
     document.getElementById('plugin-list')?.addEventListener('click', this.handleSettingsClick.bind(this));
     document.getElementById('btn-reset-sample')?.addEventListener('click', () => this.loadSample());
     document.getElementById('btn-clear-storage')?.addEventListener('click', () => this.clearAllData());
+
+    // Find & replace bar
+    document.getElementById('btn-find-close')?.addEventListener('click', () => this.closeFindReplace());
+    document.getElementById('btn-find-next')?.addEventListener('click', () => this.findNext(1));
+    document.getElementById('btn-find-prev')?.addEventListener('click', () => this.findNext(-1));
+    document.getElementById('btn-toggle-replace')?.addEventListener('click', () => this.showReplaceRow(!this.replaceVisible));
+    document.getElementById('btn-replace')?.addEventListener('click', () => this.replaceCurrent());
+    document.getElementById('btn-replace-all')?.addEventListener('click', () => this.replaceAll());
+    document.getElementById('btn-find-goto')?.addEventListener('click', () => this.openGotoLine());
+    this.findInput?.addEventListener('input', () => this.updateFindCount());
+    this.findCase?.addEventListener('change', () => this.updateFindCount());
+    this.findInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (e.ctrlKey || e.metaKey) this.replaceCurrent();
+        else this.findNext(e.shiftKey ? -1 : 1);
+      }
+    });
+    this.replaceInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (e.ctrlKey || e.metaKey) this.replaceAll();
+        else this.replaceCurrent();
+      }
+    });
+
+    // Go to line bar
+    document.getElementById('btn-goto')?.addEventListener('click', () => this.gotoLine());
+    document.getElementById('btn-goto-close')?.addEventListener('click', () => this.closeGotoLine());
+    this.gotoInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); this.gotoLine(); }
+    });
+
+    // Find / replace / go-to-line shortcuts work from anywhere in the app.
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (this.gotoVisible) { e.preventDefault(); this.closeGotoLine(); }
+        else if (this.findVisible) { e.preventDefault(); this.closeFindReplace(); }
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'f') { e.preventDefault(); this.openFindReplace(); }
+      else if (key === 'h') { e.preventDefault(); this.openFindReplace({ replace: true }); }
+      else if (key === 'g') { e.preventDefault(); this.openGotoLine(); }
+    });
 
     // Keep wrapped gutter aligned on resize; active line stays instant.
     window.addEventListener('resize', () => {

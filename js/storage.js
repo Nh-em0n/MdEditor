@@ -9,6 +9,8 @@ const DEFAULT_SETTINGS = {
   previewWidth: 'comfortable',
   syncScroll: true,
   autoRender: true,
+  html: true,
+  breaks: true,
   viewMode: 'split',
   splitLayout: 'horizontal',
   docTitle: 'Untitled document',
