@@ -1738,6 +1738,12 @@ html[data-app-theme="nord"] .preview-content mark {
   z-index: 30;
 }
 
+/* Alt+H: distraction-free view */
+html.chrome-hidden .editor-toolbar,
+html.chrome-hidden .status-bar {
+  display: none !important;
+}
+
 .status-inner {
   min-height: var(--statusbar-height);
   padding: 4px 8px;

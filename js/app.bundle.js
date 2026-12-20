@@ -1127,6 +1127,7 @@ class MdEditorApp {
     this.findVisible = false;
     this.replaceVisible = false;
     this.gotoVisible = false;
+    this.chromeHidden = false;
     this.settings = getDefaultSettings();
     this.pluginStates = clonePlugins(BUILTIN_PLUGINS);
     this.md = null;
@@ -1955,6 +1956,11 @@ class MdEditorApp {
 
     // Alt shortcuts: headings, blocks, links and auto-render toggle
     if (e.altKey && !mod) {
+      if (!e.shiftKey && key === 'h') {
+        e.preventDefault();
+        this.toggleChrome();
+        return;
+      }
       if (key === 'r') {
         e.preventDefault();
         this.setAutoRender(this.settings.autoRender === false);
@@ -1975,7 +1981,7 @@ class MdEditorApp {
         'l': 'link',
         'i': 'image',
         't': 'table',
-        'h': 'hr',
+        '-': 'hr',
         'c': 'codeblock',
         'd': 'mermaid',
       };
@@ -2495,6 +2501,21 @@ class MdEditorApp {
   /* ------------------------------------------
    * Views, scroll sync, resizing
    * ------------------------------------------ */
+  toggleChrome() {
+    this.chromeHidden = !this.chromeHidden;
+    document.documentElement.classList.toggle('chrome-hidden', this.chromeHidden);
+    const toolbar = document.querySelector('.editor-toolbar');
+    const status = document.querySelector('.status-bar');
+    [toolbar, status].forEach((el) => {
+      if (el) el.setAttribute('aria-hidden', String(this.chromeHidden));
+    });
+    requestAnimationFrame(() => {
+      this.updateGutter();
+      this.syncEditorHighlight();
+      this.updateSmoothCaret({ immediate: true });
+    });
+  }
+
   applyViewMode(mode, { silent = false } = {}) {
     const valid = ['split', 'editor', 'preview'];
     const selected = valid.includes(mode) ? mode : 'split';
