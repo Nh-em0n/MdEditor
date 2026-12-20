@@ -1954,6 +1954,11 @@ class MdEditorApp {
         'u': 'ul',
         'o': 'ol',
         'l': 'link',
+        'i': 'image',
+        't': 'table',
+        'h': 'hr',
+        'c': 'codeblock',
+        'd': 'mermaid',
       };
       if (!e.shiftKey) {
         const action = altMap[key];
