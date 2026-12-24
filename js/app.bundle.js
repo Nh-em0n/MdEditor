@@ -602,6 +602,7 @@ const DEFAULT_SETTINGS = {
   previewWidth: 'comfortable',
   syncScroll: true,
   autoRender: true,
+  autoSnippets: true,
   html: true,
   breaks: true,
   viewMode: 'split',
@@ -962,6 +963,160 @@ function renderMarkdown(md, source) {
   return raw;
 }
 
+/* ==== snippets.js ==== */
+/**
+ * Auto-closing brackets and predictive Markdown line snippets.
+ * Pure helpers: they inspect the editor value + selection and describe the edit
+ * to apply, leaving all DOM/history handling to the app.
+ */
+
+const AUTO_PAIRS = Object.freeze({ '(': ')', '[': ']', '{': '}' });
+
+const CLOSERS = Object.freeze({ ')': '(', ']': '[', '}': '{' });
+
+function hasMatchingOpener(value, pos, open, close) {
+  let depth = 0;
+  for (let i = pos - 1; i >= 0; i -= 1) {
+    if (value[i] === close) depth += 1;
+    else if (value[i] === open) {
+      if (depth === 0) return true;
+      depth -= 1;
+    }
+  }
+  return false;
+}
+
+/**
+ * Compute an auto-pair edit for an opening/closing bracket key.
+ * Returns:
+ *   { type: 'replace', text, selStart, selEnd } — insert or wrap selection
+ *   { type: 'move', pos }                       — type over an existing closer
+ *   null                                        — let the browser insert normally
+ */
+function getAutoPairEdit(value, selStart, selEnd, key) {
+  const close = AUTO_PAIRS[key];
+  if (close) {
+    if (selStart !== selEnd) {
+      const selected = value.slice(selStart, selEnd);
+      return {
+        type: 'replace',
+        text: `${key}${selected}${close}`,
+        selStart: selStart + 1,
+        selEnd: selEnd + 1,
+      };
+    }
+    // Typing an opener right before its closer just steps over it.
+    if (value[selStart] === close) return { type: 'move', pos: selStart + 1 };
+    return {
+      type: 'replace',
+      text: `${key}${close}`,
+      selStart: selStart + 1,
+      selEnd: selStart + 1,
+    };
+  }
+
+  const open = CLOSERS[key];
+  if (open && selStart === selEnd && value[selStart] === key && hasMatchingOpener(value, selStart, open, key)) {
+    return { type: 'move', pos: selStart + 1 };
+  }
+  return null;
+}
+
+/**
+ * Backspace between an empty pair removes both brackets in one step.
+ * Returns { from, to, caret } or null.
+ */
+function getPairBackspaceEdit(value, selStart, selEnd) {
+  if (selStart !== selEnd || selStart === 0) return null;
+  const open = value[selStart - 1];
+  const close = AUTO_PAIRS[open];
+  if (close && value[selStart] === close) {
+    return { from: selStart - 1, to: selStart + 1, caret: selStart - 1 };
+  }
+  return null;
+}
+
+/**
+ * Snippets expanded when a trigger is typed at the start of an otherwise empty
+ * line (indentation is allowed). `fields` are unique placeholder strings that
+ * can be stepped through with Tab after insertion.
+ */
+const CHAR_SNIPPETS = [
+  {
+    trigger: '!',
+    text: '![alt text](https://example.com/image.png)',
+    fields: ['alt text', 'https://example.com/image.png'],
+  },
+  {
+    trigger: '[',
+    text: '[link text](https://example.com)',
+    fields: ['link text', 'https://example.com'],
+  },
+  {
+    trigger: '$$',
+    text: '$$\nE = mc^2\n$$',
+    fields: ['E = mc^2'],
+  },
+  {
+    trigger: '```',
+    text: '```\n\n```',
+    caretOffset: 4,
+  },
+];
+
+const SPACE_SNIPPETS = [
+  { trigger: '#', text: '# Heading 1', fields: ['Heading 1'] },
+  { trigger: '##', text: '## Heading 2', fields: ['Heading 2'] },
+  { trigger: '###', text: '### Heading 3', fields: ['Heading 3'] },
+  { trigger: '>', text: '> Quote', fields: ['Quote'] },
+  { trigger: '-', text: '- List item', fields: ['List item'] },
+  { trigger: '- []', text: '- [ ] Task', fields: ['Task'] },
+  { trigger: '|', text: '| Column 1 | Column 2 |\n| --- | --- |\n|  |  |', fields: ['Column 1', 'Column 2'] },
+];
+
+function applyIndent(text, indent) {
+  return indent ? text.split('\n').join(`\n${indent}`) : text;
+}
+
+/**
+ * Returns a snippet descriptor when `key` completes a line-start trigger:
+ *   { text, fields, replaceFrom, replaceTo, caretOffset }
+ * or null when the key should be handled normally.
+ */
+function getLineStartSnippet(value, selStart, selEnd, key) {
+  if (selStart !== selEnd || key.length !== 1) return null;
+
+  const lineStart = value.lastIndexOf('\n', selStart - 1) + 1;
+  const nextNewline = value.indexOf('\n', selStart);
+  const lineEnd = nextNewline === -1 ? value.length : nextNewline;
+  if (selStart !== lineEnd) return null; // only predict on empty trailing content
+
+  const prefix = value.slice(lineStart, selStart);
+  const leading = prefix.match(/^\s*/)[0];
+  const trigger = prefix.slice(leading.length);
+
+  let spec = null;
+  if (key === ' ') {
+    spec = SPACE_SNIPPETS.find((item) => item.trigger === trigger) || null;
+    if (!spec) {
+      const ordered = trigger.match(/^(\d+)\.$/);
+      if (ordered) spec = { text: `${ordered[1]}. List item`, fields: ['List item'] };
+    }
+  } else {
+    const candidate = `${trigger}${key}`;
+    spec = CHAR_SNIPPETS.find((item) => item.trigger === candidate) || null;
+  }
+
+  if (!spec) return null;
+  return {
+    text: applyIndent(`${leading}${spec.text}`, leading),
+    fields: spec.fields || [],
+    replaceFrom: lineStart,
+    replaceTo: selStart,
+    caretOffset: spec.caretOffset != null ? leading.length + spec.caretOffset : undefined,
+  };
+}
+
 /* ==== app.js ==== */
 
 let tocPluginPromise = null;
@@ -1090,11 +1245,15 @@ class MdEditorApp {
     this.smoothCaret = document.getElementById('editor-smooth-caret');
     this.caretMeasure = document.getElementById('editor-caret-measure');
     if (this.caretMeasure) {
+      this.caretOriginMarker = document.createElement('span');
+      this.caretOriginMarker.className = 'caret-measure-marker';
       this.caretBeforeNode = document.createTextNode('');
       this.caretMarker = document.createElement('span');
       this.caretMarker.className = 'caret-measure-marker';
-      this.caretMeasure.append(this.caretBeforeNode, this.caretMarker);
+      this.caretMeasure.append(this.caretOriginMarker, this.caretBeforeNode, this.caretMarker);
+      this.caretRange = document.createRange();
     }
+    this.caretMeasureText = '';
     this.caretUpdateFrame = null;
     this.caretSnapToken = 0;
     this.editorMetrics = null; // cached padding/line-height; no getComputedStyle per cursor move
@@ -1142,6 +1301,9 @@ class MdEditorApp {
     this.mermaidTheme = null;
     this.mermaidRunId = 0;
     this.saveHideTimer = null;
+    this.activeSnippet = null;
+    this.lastValueForSnippet = '';
+    this.isComposing = false;
 
     // Bindings
     this.handleEditorInput = this.handleEditorInput.bind(this);
@@ -1525,6 +1687,8 @@ class MdEditorApp {
       this.editor.focus();
       this.editor.setSelectionRange(cursor, cursor);
     }
+    this.activeSnippet = null;
+    this.lastValueForSnippet = value;
     this.updateGutter();
     this.updateCursorMeta();
     this.updateSmoothCaret({ immediate: true });
@@ -1545,6 +1709,8 @@ class MdEditorApp {
   }
 
   handleEditorInput() {
+    this.syncSnippetToInput(this.lastValueForSnippet);
+    this.lastValueForSnippet = this.editor.value;
     this.recordHistory();
     if (!this.isApplyingHistory) this.recordSelectionHistory();
     // Update the active line FIRST so it never waits for gutter/highlight work.
@@ -1594,10 +1760,25 @@ class MdEditorApp {
       paddingTop: parseFloat(style.paddingTop) || 0,
       lineHeight: parseFloat(style.lineHeight) || 24,
     };
+    this.syncEditorOverlayWidths();
+  }
+
+  // All layered text surfaces must share the textarea's exact content width,
+  // otherwise wrapped lines (and therefore the caret, gutter and highlighting)
+  // drift out of sync with the real textarea selection.
+  syncEditorOverlayWidths() {
+    if (!this.editor) return;
+    const width = this.editor.clientWidth;
+    if (!width) return;
+    const px = `${width}px`;
+    [this.editorHighlight, this.editorMirror, this.caretMeasure].forEach((el) => {
+      if (el && el.style.width !== px) el.style.width = px;
+    });
   }
 
   updateGutter() {
     if (!this.editor || !this.gutter) return;
+    this.syncEditorOverlayWidths();
     const text = this.editor.value;
     const lines = text.split('\n');
     const lineCount = lines.length || 1;
@@ -1607,8 +1788,6 @@ class MdEditorApp {
 
     // Mirror the textarea to measure wrapped visual height per logical line.
     if (this.editorMirror) {
-      const width = this.editor.clientWidth;
-      if (width > 0) this.editorMirror.style.width = `${width}px`;
       let html = '';
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i].length ? escapeHtml(lines[i]) : '&nbsp;';
@@ -1654,6 +1833,7 @@ class MdEditorApp {
 
   handleCursorMoved() {
     this.recordSelectionHistory();
+    this.syncSnippetToCursor();
     // Keep the current-line highlight instant; only the caret glides.
     this.updateCursorMeta();
     this.updateSmoothCaret();
@@ -1668,7 +1848,7 @@ class MdEditorApp {
   }
 
   updateSmoothCaret({ immediate = false } = {}) {
-    if (!this.smoothCaret || !this.caretMeasure || !this.caretBeforeNode || !this.caretMarker || !this.editor) return;
+    if (!this.smoothCaret || !this.caretMeasure || !this.caretOriginMarker || !this.caretBeforeNode || !this.caretMarker || !this.caretRange || !this.editor) return;
 
     const collapsed = this.editor.selectionStart === this.editor.selectionEnd;
     if (document.activeElement !== this.editor || !collapsed) {
@@ -1677,22 +1857,31 @@ class MdEditorApp {
     }
 
     if (!this.editorMetrics) this.measureEditorMetrics();
+    this.syncEditorOverlayWidths();
     const { paddingTop, lineHeight } = this.editorMetrics;
 
-    // The hidden measurer uses the same font, padding and wrapping as the textarea.
-    const width = this.editor.clientWidth;
-    if (width > 0 && this.caretMeasure.style.width !== `${width}px`) {
-      this.caretMeasure.style.width = `${width}px`;
+    // Keep the FULL text in the measurer so word wrapping matches the textarea
+    // even when the caret sits on a wrap boundary, then measure with a Range.
+    const value = this.editor.value;
+    if (this.caretMeasureText !== value) {
+      this.caretBeforeNode.nodeValue = value;
+      this.caretMeasureText = value;
     }
-    this.caretBeforeNode.nodeValue = this.editor.value.slice(0, this.editor.selectionStart);
+    const pos = Math.min(this.editor.selectionStart, this.caretBeforeNode.length);
+    this.caretRange.setStart(this.caretBeforeNode, pos);
+    this.caretRange.collapse(true);
 
     const measureRect = this.caretMeasure.getBoundingClientRect();
-    const markerRect = this.caretMarker.getBoundingClientRect();
+    const originRect = this.caretOriginMarker.getBoundingClientRect();
+    let markerRect = this.caretRange.getBoundingClientRect();
+    if (!markerRect.height && !markerRect.width) {
+      markerRect = this.caretMarker.getBoundingClientRect();
+    }
     if (!measureRect.width || !markerRect.height) return;
 
-    // Snap the caret to the editor's line grid so font metrics never offset it.
-    const relativeTop = markerRect.top - measureRect.top - paddingTop;
-    const row = Math.max(0, Math.floor(relativeTop / lineHeight + 0.25));
+    // Use the first-line marker to cancel out font metrics, then snap to the
+    // editor's line grid so the overlay always matches the native caret.
+    const row = Math.max(0, Math.round((markerRect.top - originRect.top) / lineHeight));
     const x = markerRect.left - measureRect.left - this.editor.scrollLeft;
     const y = paddingTop + row * lineHeight - this.editor.scrollTop;
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
@@ -1875,6 +2064,138 @@ class MdEditorApp {
     this.applyFormat(button.dataset.action);
   }
 
+  /* ------------------------------------------
+   * Auto-pairing and predictive snippets
+   * ------------------------------------------ */
+  syncSnippetToCursor() {
+    const s = this.activeSnippet;
+    if (!s) return;
+    const { selectionStart, selectionEnd } = this.editor;
+    if (selectionStart < s.start || selectionEnd > s.end) this.activeSnippet = null;
+  }
+
+  syncSnippetToInput(oldValue) {
+    const s = this.activeSnippet;
+    if (!s || oldValue === this.editor.value) return;
+    const delta = this.editor.value.length - oldValue.length;
+    const caret = this.editor.selectionStart;
+    if (caret <= s.start) {
+      s.start += delta;
+      s.end += delta;
+    } else if (caret <= s.end) {
+      s.end += delta;
+    } else {
+      this.activeSnippet = null;
+    }
+  }
+
+  applySnippet({ text, fields = [], replaceFrom, replaceTo, caretOffset }) {
+    const t = this.editor;
+    const start = replaceFrom != null ? replaceFrom : t.selectionStart;
+    const end = replaceTo != null ? replaceTo : t.selectionEnd;
+    t.setRangeText(text, start, end, 'end');
+    const snippetEnd = start + text.length;
+
+    let firstField = null;
+    let from = start;
+    for (const field of fields) {
+      const idx = t.value.indexOf(field, from);
+      if (idx !== -1 && idx + field.length <= snippetEnd) {
+        if (!firstField) firstField = { start: idx, end: idx + field.length };
+        from = idx + field.length;
+      }
+    }
+
+    this.activeSnippet = { start, end: snippetEnd, fields };
+    if (firstField) {
+      t.setSelectionRange(firstField.start, firstField.end);
+    } else {
+      const pos = caretOffset != null ? Math.min(start + caretOffset, snippetEnd) : snippetEnd;
+      t.setSelectionRange(pos, pos);
+    }
+    this.lastValueForSnippet = t.value;
+    this.handleEditorInput();
+  }
+
+  applyPairEdit(edit) {
+    const t = this.editor;
+    if (edit.type === 'move') {
+      t.setSelectionRange(edit.pos, edit.pos);
+      this.handleCursorMoved();
+      return;
+    }
+    t.setRangeText(edit.text, t.selectionStart, t.selectionEnd, 'end');
+    t.setSelectionRange(edit.selStart, edit.selEnd);
+    this.lastValueForSnippet = t.value;
+    this.handleEditorInput();
+  }
+
+  handleSnippetTab() {
+    const s = this.activeSnippet;
+    if (!s) return false;
+    const t = this.editor;
+    this.syncSnippetToCursor();
+    if (!this.activeSnippet) return false;
+
+    const from = Math.max(s.start, t.selectionEnd);
+    let next = null;
+    for (const field of s.fields) {
+      const idx = t.value.indexOf(field, from);
+      if (idx !== -1 && idx + field.length <= s.end && (!next || idx < next.start)) {
+        next = { start: idx, end: idx + field.length };
+      }
+    }
+    if (!next) {
+      this.activeSnippet = null;
+      return false;
+    }
+    t.focus();
+    t.setSelectionRange(next.start, next.end);
+    this.handleCursorMoved();
+    this.revealSelection();
+    return true;
+  }
+
+  handleSnippetKeydown(e) {
+    if (this.settings.autoSnippets === false) {
+      this.activeSnippet = null;
+      return false;
+    }
+    const t = this.editor;
+    const key = e.key;
+
+    if (key === 'Tab') {
+      if (!e.shiftKey && this.handleSnippetTab()) return true;
+      return false;
+    }
+
+    if (key === 'Backspace') {
+      const edit = getPairBackspaceEdit(t.value, t.selectionStart, t.selectionEnd);
+      if (!edit) return false;
+      e.preventDefault();
+      t.setRangeText('', edit.from, edit.to, 'start');
+      t.setSelectionRange(edit.caret, edit.caret);
+      this.lastValueForSnippet = t.value;
+      this.handleEditorInput();
+      return true;
+    }
+
+    if (key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey) return false;
+
+    const snippet = getLineStartSnippet(t.value, t.selectionStart, t.selectionEnd, key);
+    if (snippet) {
+      e.preventDefault();
+      this.applySnippet(snippet);
+      return true;
+    }
+
+    const pair = getAutoPairEdit(t.value, t.selectionStart, t.selectionEnd, key);
+    if (!pair) return false;
+    e.preventDefault();
+    this.applyPairEdit(pair);
+    return true;
+  }
+
   handleKeydown(e) {
     const textarea = this.editor;
     if (!textarea) return;
@@ -1932,6 +2253,13 @@ class MdEditorApp {
     if (mod && e.shiftKey && key === 'c') { e.preventDefault(); this.copyMarkdown(); return; }
     if (e.altKey && e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); this.copyLine(e.key === 'ArrowDown' ? 1 : -1); return; }
     if (e.altKey && !mod && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); this.moveCurrentLine(e.key === 'ArrowUp' ? -1 : 1); return; }
+
+    // Auto-pair brackets and predictive snippets (disabled during IME input).
+    if (e.isComposing || this.isComposing) return;
+    if (!mod && !e.altKey && this.handleSnippetKeydown(e)) {
+      e.preventDefault();
+      return;
+    }
 
     // Tab / Shift+Tab indent
     if (e.key === 'Tab') {
@@ -2711,6 +3039,9 @@ class MdEditorApp {
 
     const breaks = document.getElementById('setting-breaks');
     if (breaks) breaks.checked = this.settings.breaks !== false;
+
+    const snippets = document.getElementById('setting-snippets');
+    if (snippets) snippets.checked = this.settings.autoSnippets !== false;
   }
 
   applyTheme(themeName, { silent = false } = {}) {
@@ -3199,6 +3530,16 @@ class MdEditorApp {
     this.setAutoRender(e.target.checked);
   }
 
+  setSnippets(enabled) {
+    this.settings.autoSnippets = !!enabled;
+    const checkbox = document.getElementById('setting-snippets');
+    if (checkbox) checkbox.checked = this.settings.autoSnippets;
+    if (!this.settings.autoSnippets) this.activeSnippet = null;
+    this.showStatusMessage(this.settings.autoSnippets ? 'Snippets on' : 'Snippets off');
+    this.markUnsaved();
+    this.persistDebounced();
+  }
+
   async handleRenderingChange(e) {
     const key = e.target.id === 'setting-html' ? 'html' : 'breaks';
     this.settings[key] = e.target.checked;
@@ -3250,6 +3591,8 @@ class MdEditorApp {
     this.editor.addEventListener('mouseup', this.handleCursorMoved);
     this.editor.addEventListener('keyup', this.handleCursorMoved);
     this.editor.addEventListener('select', this.handleCursorMoved);
+    this.editor.addEventListener('compositionstart', () => { this.isComposing = true; });
+    this.editor.addEventListener('compositionend', () => { this.isComposing = false; });
     this.editor.addEventListener('focus', () => {
       if (this.smoothCaret && this.caretMeasure) document.documentElement.classList.add('has-smooth-caret');
       this.smoothCaret?.classList.remove('no-transition');
@@ -3292,6 +3635,7 @@ class MdEditorApp {
     document.getElementById('setting-theme')?.addEventListener('change', this.handleThemeChange.bind(this));
     document.getElementById('setting-preview-width')?.addEventListener('change', this.handlePreviewWidthChange.bind(this));
     document.getElementById('setting-sync-scroll')?.addEventListener('change', (e) => this.toggleScrollSync(e.target.checked));
+    document.getElementById('setting-snippets')?.addEventListener('change', (e) => this.setSnippets(e.target.checked));
     document.getElementById('setting-font-size')?.addEventListener('input', this.handleFontSizeChange.bind(this));
     document.getElementById('setting-line-height')?.addEventListener('input', this.handleLineHeightChange.bind(this));
     document.getElementById('setting-html')?.addEventListener('change', this.handleRenderingChange.bind(this));
@@ -3350,6 +3694,7 @@ class MdEditorApp {
       if (e.key === 'Escape') {
         if (this.gotoVisible) { e.preventDefault(); this.closeGotoLine(); }
         else if (this.findVisible) { e.preventDefault(); this.closeFindReplace(); }
+        this.activeSnippet = null;
         return;
       }
       const mod = e.ctrlKey || e.metaKey;
@@ -3358,6 +3703,13 @@ class MdEditorApp {
       if (key === 'f') { e.preventDefault(); this.openFindReplace(); }
       else if (key === 'h') { e.preventDefault(); this.openFindReplace({ replace: true }); }
       else if (key === 'g') { e.preventDefault(); this.openGotoLine(); }
+      else if (key === '[' || key === ']') {
+        e.preventDefault();
+        const modes = ['split', 'editor', 'preview'];
+        const idx = modes.indexOf(this.settings.viewMode);
+        const step = key === ']' ? 1 : -1;
+        this.applyViewMode(modes[(idx + step + modes.length) % modes.length]);
+      }
     });
 
     // Keep wrapped gutter aligned on resize; active line stays instant.

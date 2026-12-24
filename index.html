@@ -116,7 +116,7 @@
             <i class="bi bi-clipboard"></i>
           </button>
           <div class="toolbar-divider"></div>
-          <div class="view-toggle" role="group" aria-label="View mode">
+          <div class="view-toggle" role="group" aria-label="View mode" title="Cycle views: Ctrl+[ / Ctrl+]">
             <input type="radio" class="btn-check" name="viewMode" id="view-split" value="split" autocomplete="off" checked>
             <label class="view-toggle-btn" for="view-split" title="Split view"><i class="bi bi-layout-split"></i><span>Split</span></label>
 
@@ -325,6 +325,12 @@
             <input class="form-check-input" type="checkbox" role="switch" id="setting-breaks" checked>
             <label class="form-check-label" for="setting-breaks">Enable line breaks</label>
             <div class="form-text">Turn single newlines into <code>&lt;br&gt;</code> tags (markdown-it <code>breaks</code>).</div>
+          </div>
+
+          <div class="form-check form-switch mt-2">
+            <input class="form-check-input" type="checkbox" role="switch" id="setting-snippets" checked>
+            <label class="form-check-label" for="setting-snippets">Auto-pair brackets &amp; predictive snippets</label>
+            <div class="form-text">Auto-close <code>()</code>, <code>[]</code>, <code>{}</code> and expand line-start snippets like <code>!</code> for images.</div>
           </div>
         </div>
       </div>

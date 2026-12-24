@@ -9,6 +9,7 @@ const DEFAULT_SETTINGS = {
   previewWidth: 'comfortable',
   syncScroll: true,
   autoRender: true,
+  autoSnippets: true,
   html: true,
   breaks: true,
   viewMode: 'split',

@@ -717,7 +717,6 @@ html.has-smooth-caret .editor-input {
   white-space: pre-wrap;
   overflow-wrap: break-word;
   word-break: break-word;
-  scrollbar-gutter: stable;
 }
 
 /* Hidden mirror measures wrapped line heights for the gutter. */
@@ -737,7 +736,10 @@ html.has-smooth-caret .editor-input {
 
 .editor-highlight {
   position: absolute;
-  inset: 0;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  right: auto;
   overflow: hidden;
   pointer-events: none;
   color: var(--app-text);

@@ -1,4 +1,9 @@
 import { ensureEsmPlugins, ESM_PLUGIN_SPECS } from './esm-plugins.js';
+import {
+  getAutoPairEdit,
+  getPairBackspaceEdit,
+  getLineStartSnippet,
+} from './snippets.js';
 
 let tocPluginPromise = null;
 
@@ -126,11 +131,15 @@ class MdEditorApp {
     this.smoothCaret = document.getElementById('editor-smooth-caret');
     this.caretMeasure = document.getElementById('editor-caret-measure');
     if (this.caretMeasure) {
+      this.caretOriginMarker = document.createElement('span');
+      this.caretOriginMarker.className = 'caret-measure-marker';
       this.caretBeforeNode = document.createTextNode('');
       this.caretMarker = document.createElement('span');
       this.caretMarker.className = 'caret-measure-marker';
-      this.caretMeasure.append(this.caretBeforeNode, this.caretMarker);
+      this.caretMeasure.append(this.caretOriginMarker, this.caretBeforeNode, this.caretMarker);
+      this.caretRange = document.createRange();
     }
+    this.caretMeasureText = '';
     this.caretUpdateFrame = null;
     this.caretSnapToken = 0;
     this.editorMetrics = null; // cached padding/line-height; no getComputedStyle per cursor move
@@ -178,6 +187,9 @@ class MdEditorApp {
     this.mermaidTheme = null;
     this.mermaidRunId = 0;
     this.saveHideTimer = null;
+    this.activeSnippet = null;
+    this.lastValueForSnippet = '';
+    this.isComposing = false;
 
     // Bindings
     this.handleEditorInput = this.handleEditorInput.bind(this);
@@ -561,6 +573,8 @@ class MdEditorApp {
       this.editor.focus();
       this.editor.setSelectionRange(cursor, cursor);
     }
+    this.activeSnippet = null;
+    this.lastValueForSnippet = value;
     this.updateGutter();
     this.updateCursorMeta();
     this.updateSmoothCaret({ immediate: true });
@@ -581,6 +595,8 @@ class MdEditorApp {
   }
 
   handleEditorInput() {
+    this.syncSnippetToInput(this.lastValueForSnippet);
+    this.lastValueForSnippet = this.editor.value;
     this.recordHistory();
     if (!this.isApplyingHistory) this.recordSelectionHistory();
     // Update the active line FIRST so it never waits for gutter/highlight work.
@@ -630,10 +646,25 @@ class MdEditorApp {
       paddingTop: parseFloat(style.paddingTop) || 0,
       lineHeight: parseFloat(style.lineHeight) || 24,
     };
+    this.syncEditorOverlayWidths();
+  }
+
+  // All layered text surfaces must share the textarea's exact content width,
+  // otherwise wrapped lines (and therefore the caret, gutter and highlighting)
+  // drift out of sync with the real textarea selection.
+  syncEditorOverlayWidths() {
+    if (!this.editor) return;
+    const width = this.editor.clientWidth;
+    if (!width) return;
+    const px = `${width}px`;
+    [this.editorHighlight, this.editorMirror, this.caretMeasure].forEach((el) => {
+      if (el && el.style.width !== px) el.style.width = px;
+    });
   }
 
   updateGutter() {
     if (!this.editor || !this.gutter) return;
+    this.syncEditorOverlayWidths();
     const text = this.editor.value;
     const lines = text.split('\n');
     const lineCount = lines.length || 1;
@@ -643,8 +674,6 @@ class MdEditorApp {
 
     // Mirror the textarea to measure wrapped visual height per logical line.
     if (this.editorMirror) {
-      const width = this.editor.clientWidth;
-      if (width > 0) this.editorMirror.style.width = `${width}px`;
       let html = '';
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i].length ? escapeHtml(lines[i]) : '&nbsp;';
@@ -690,6 +719,7 @@ class MdEditorApp {
 
   handleCursorMoved() {
     this.recordSelectionHistory();
+    this.syncSnippetToCursor();
     // Keep the current-line highlight instant; only the caret glides.
     this.updateCursorMeta();
     this.updateSmoothCaret();
@@ -704,7 +734,7 @@ class MdEditorApp {
   }
 
   updateSmoothCaret({ immediate = false } = {}) {
-    if (!this.smoothCaret || !this.caretMeasure || !this.caretBeforeNode || !this.caretMarker || !this.editor) return;
+    if (!this.smoothCaret || !this.caretMeasure || !this.caretOriginMarker || !this.caretBeforeNode || !this.caretMarker || !this.caretRange || !this.editor) return;
 
     const collapsed = this.editor.selectionStart === this.editor.selectionEnd;
     if (document.activeElement !== this.editor || !collapsed) {
@@ -713,22 +743,31 @@ class MdEditorApp {
     }
 
     if (!this.editorMetrics) this.measureEditorMetrics();
+    this.syncEditorOverlayWidths();
     const { paddingTop, lineHeight } = this.editorMetrics;
 
-    // The hidden measurer uses the same font, padding and wrapping as the textarea.
-    const width = this.editor.clientWidth;
-    if (width > 0 && this.caretMeasure.style.width !== `${width}px`) {
-      this.caretMeasure.style.width = `${width}px`;
+    // Keep the FULL text in the measurer so word wrapping matches the textarea
+    // even when the caret sits on a wrap boundary, then measure with a Range.
+    const value = this.editor.value;
+    if (this.caretMeasureText !== value) {
+      this.caretBeforeNode.nodeValue = value;
+      this.caretMeasureText = value;
     }
-    this.caretBeforeNode.nodeValue = this.editor.value.slice(0, this.editor.selectionStart);
+    const pos = Math.min(this.editor.selectionStart, this.caretBeforeNode.length);
+    this.caretRange.setStart(this.caretBeforeNode, pos);
+    this.caretRange.collapse(true);
 
     const measureRect = this.caretMeasure.getBoundingClientRect();
-    const markerRect = this.caretMarker.getBoundingClientRect();
+    const originRect = this.caretOriginMarker.getBoundingClientRect();
+    let markerRect = this.caretRange.getBoundingClientRect();
+    if (!markerRect.height && !markerRect.width) {
+      markerRect = this.caretMarker.getBoundingClientRect();
+    }
     if (!measureRect.width || !markerRect.height) return;
 
-    // Snap the caret to the editor's line grid so font metrics never offset it.
-    const relativeTop = markerRect.top - measureRect.top - paddingTop;
-    const row = Math.max(0, Math.floor(relativeTop / lineHeight + 0.25));
+    // Use the first-line marker to cancel out font metrics, then snap to the
+    // editor's line grid so the overlay always matches the native caret.
+    const row = Math.max(0, Math.round((markerRect.top - originRect.top) / lineHeight));
     const x = markerRect.left - measureRect.left - this.editor.scrollLeft;
     const y = paddingTop + row * lineHeight - this.editor.scrollTop;
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
@@ -911,6 +950,138 @@ class MdEditorApp {
     this.applyFormat(button.dataset.action);
   }
 
+  /* ------------------------------------------
+   * Auto-pairing and predictive snippets
+   * ------------------------------------------ */
+  syncSnippetToCursor() {
+    const s = this.activeSnippet;
+    if (!s) return;
+    const { selectionStart, selectionEnd } = this.editor;
+    if (selectionStart < s.start || selectionEnd > s.end) this.activeSnippet = null;
+  }
+
+  syncSnippetToInput(oldValue) {
+    const s = this.activeSnippet;
+    if (!s || oldValue === this.editor.value) return;
+    const delta = this.editor.value.length - oldValue.length;
+    const caret = this.editor.selectionStart;
+    if (caret <= s.start) {
+      s.start += delta;
+      s.end += delta;
+    } else if (caret <= s.end) {
+      s.end += delta;
+    } else {
+      this.activeSnippet = null;
+    }
+  }
+
+  applySnippet({ text, fields = [], replaceFrom, replaceTo, caretOffset }) {
+    const t = this.editor;
+    const start = replaceFrom != null ? replaceFrom : t.selectionStart;
+    const end = replaceTo != null ? replaceTo : t.selectionEnd;
+    t.setRangeText(text, start, end, 'end');
+    const snippetEnd = start + text.length;
+
+    let firstField = null;
+    let from = start;
+    for (const field of fields) {
+      const idx = t.value.indexOf(field, from);
+      if (idx !== -1 && idx + field.length <= snippetEnd) {
+        if (!firstField) firstField = { start: idx, end: idx + field.length };
+        from = idx + field.length;
+      }
+    }
+
+    this.activeSnippet = { start, end: snippetEnd, fields };
+    if (firstField) {
+      t.setSelectionRange(firstField.start, firstField.end);
+    } else {
+      const pos = caretOffset != null ? Math.min(start + caretOffset, snippetEnd) : snippetEnd;
+      t.setSelectionRange(pos, pos);
+    }
+    this.lastValueForSnippet = t.value;
+    this.handleEditorInput();
+  }
+
+  applyPairEdit(edit) {
+    const t = this.editor;
+    if (edit.type === 'move') {
+      t.setSelectionRange(edit.pos, edit.pos);
+      this.handleCursorMoved();
+      return;
+    }
+    t.setRangeText(edit.text, t.selectionStart, t.selectionEnd, 'end');
+    t.setSelectionRange(edit.selStart, edit.selEnd);
+    this.lastValueForSnippet = t.value;
+    this.handleEditorInput();
+  }
+
+  handleSnippetTab() {
+    const s = this.activeSnippet;
+    if (!s) return false;
+    const t = this.editor;
+    this.syncSnippetToCursor();
+    if (!this.activeSnippet) return false;
+
+    const from = Math.max(s.start, t.selectionEnd);
+    let next = null;
+    for (const field of s.fields) {
+      const idx = t.value.indexOf(field, from);
+      if (idx !== -1 && idx + field.length <= s.end && (!next || idx < next.start)) {
+        next = { start: idx, end: idx + field.length };
+      }
+    }
+    if (!next) {
+      this.activeSnippet = null;
+      return false;
+    }
+    t.focus();
+    t.setSelectionRange(next.start, next.end);
+    this.handleCursorMoved();
+    this.revealSelection();
+    return true;
+  }
+
+  handleSnippetKeydown(e) {
+    if (this.settings.autoSnippets === false) {
+      this.activeSnippet = null;
+      return false;
+    }
+    const t = this.editor;
+    const key = e.key;
+
+    if (key === 'Tab') {
+      if (!e.shiftKey && this.handleSnippetTab()) return true;
+      return false;
+    }
+
+    if (key === 'Backspace') {
+      const edit = getPairBackspaceEdit(t.value, t.selectionStart, t.selectionEnd);
+      if (!edit) return false;
+      e.preventDefault();
+      t.setRangeText('', edit.from, edit.to, 'start');
+      t.setSelectionRange(edit.caret, edit.caret);
+      this.lastValueForSnippet = t.value;
+      this.handleEditorInput();
+      return true;
+    }
+
+    if (key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey) return false;
+
+    const snippet = getLineStartSnippet(t.value, t.selectionStart, t.selectionEnd, key);
+    if (snippet) {
+      e.preventDefault();
+      this.applySnippet(snippet);
+      return true;
+    }
+
+    const pair = getAutoPairEdit(t.value, t.selectionStart, t.selectionEnd, key);
+    if (!pair) return false;
+    e.preventDefault();
+    this.applyPairEdit(pair);
+    return true;
+  }
+
   handleKeydown(e) {
     const textarea = this.editor;
     if (!textarea) return;
@@ -968,6 +1139,13 @@ class MdEditorApp {
     if (mod && e.shiftKey && key === 'c') { e.preventDefault(); this.copyMarkdown(); return; }
     if (e.altKey && e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); this.copyLine(e.key === 'ArrowDown' ? 1 : -1); return; }
     if (e.altKey && !mod && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); this.moveCurrentLine(e.key === 'ArrowUp' ? -1 : 1); return; }
+
+    // Auto-pair brackets and predictive snippets (disabled during IME input).
+    if (e.isComposing || this.isComposing) return;
+    if (!mod && !e.altKey && this.handleSnippetKeydown(e)) {
+      e.preventDefault();
+      return;
+    }
 
     // Tab / Shift+Tab indent
     if (e.key === 'Tab') {
@@ -1747,6 +1925,9 @@ class MdEditorApp {
 
     const breaks = document.getElementById('setting-breaks');
     if (breaks) breaks.checked = this.settings.breaks !== false;
+
+    const snippets = document.getElementById('setting-snippets');
+    if (snippets) snippets.checked = this.settings.autoSnippets !== false;
   }
 
   applyTheme(themeName, { silent = false } = {}) {
@@ -2235,6 +2416,16 @@ class MdEditorApp {
     this.setAutoRender(e.target.checked);
   }
 
+  setSnippets(enabled) {
+    this.settings.autoSnippets = !!enabled;
+    const checkbox = document.getElementById('setting-snippets');
+    if (checkbox) checkbox.checked = this.settings.autoSnippets;
+    if (!this.settings.autoSnippets) this.activeSnippet = null;
+    this.showStatusMessage(this.settings.autoSnippets ? 'Snippets on' : 'Snippets off');
+    this.markUnsaved();
+    this.persistDebounced();
+  }
+
   async handleRenderingChange(e) {
     const key = e.target.id === 'setting-html' ? 'html' : 'breaks';
     this.settings[key] = e.target.checked;
@@ -2286,6 +2477,8 @@ class MdEditorApp {
     this.editor.addEventListener('mouseup', this.handleCursorMoved);
     this.editor.addEventListener('keyup', this.handleCursorMoved);
     this.editor.addEventListener('select', this.handleCursorMoved);
+    this.editor.addEventListener('compositionstart', () => { this.isComposing = true; });
+    this.editor.addEventListener('compositionend', () => { this.isComposing = false; });
     this.editor.addEventListener('focus', () => {
       if (this.smoothCaret && this.caretMeasure) document.documentElement.classList.add('has-smooth-caret');
       this.smoothCaret?.classList.remove('no-transition');
@@ -2328,6 +2521,7 @@ class MdEditorApp {
     document.getElementById('setting-theme')?.addEventListener('change', this.handleThemeChange.bind(this));
     document.getElementById('setting-preview-width')?.addEventListener('change', this.handlePreviewWidthChange.bind(this));
     document.getElementById('setting-sync-scroll')?.addEventListener('change', (e) => this.toggleScrollSync(e.target.checked));
+    document.getElementById('setting-snippets')?.addEventListener('change', (e) => this.setSnippets(e.target.checked));
     document.getElementById('setting-font-size')?.addEventListener('input', this.handleFontSizeChange.bind(this));
     document.getElementById('setting-line-height')?.addEventListener('input', this.handleLineHeightChange.bind(this));
     document.getElementById('setting-html')?.addEventListener('change', this.handleRenderingChange.bind(this));
@@ -2386,6 +2580,7 @@ class MdEditorApp {
       if (e.key === 'Escape') {
         if (this.gotoVisible) { e.preventDefault(); this.closeGotoLine(); }
         else if (this.findVisible) { e.preventDefault(); this.closeFindReplace(); }
+        this.activeSnippet = null;
         return;
       }
       const mod = e.ctrlKey || e.metaKey;
@@ -2394,6 +2589,13 @@ class MdEditorApp {
       if (key === 'f') { e.preventDefault(); this.openFindReplace(); }
       else if (key === 'h') { e.preventDefault(); this.openFindReplace({ replace: true }); }
       else if (key === 'g') { e.preventDefault(); this.openGotoLine(); }
+      else if (key === '[' || key === ']') {
+        e.preventDefault();
+        const modes = ['split', 'editor', 'preview'];
+        const idx = modes.indexOf(this.settings.viewMode);
+        const step = key === ']' ? 1 : -1;
+        this.applyViewMode(modes[(idx + step + modes.length) % modes.length]);
+      }
     });
 
     // Keep wrapped gutter aligned on resize; active line stays instant.

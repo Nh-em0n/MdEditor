@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent
 JS = ROOT / "js"
-FILES = ["ui.js", "esm-plugins.js", "plugins.js", "storage.js", "sample.js", "renderer.js", "app.js"]
+FILES = ["ui.js", "esm-plugins.js", "plugins.js", "storage.js", "sample.js", "renderer.js", "snippets.js", "app.js"]
 
 out = []
 for name in FILES:
